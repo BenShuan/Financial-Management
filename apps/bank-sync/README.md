@@ -37,7 +37,7 @@ Discount: if the bank refuses one account (e.g. closed, savings or no permission
 
 ## Excel export
 
-Every sync also saves the scraped transactions to an Excel file (`bank-sync-YYYY-MM-DD_HHmm.xlsx`) in `Documentsm-bank-sync-exports` (override with `FM_BANK_SYNC_EXPORT_DIR`). The page shows the file path after the sync. The file is written even if the upload to the server fails. It has two sheets:
+Every sync also saves the scraped transactions to an Excel file (`bank-sync-YYYY-MM-DD_HHmm.xlsx`) in `Documents/fm-bank-sync-exports` (override with `FM_BANK_SYNC_EXPORT_DIR`). The page shows the file path after the sync. The file is written even if the upload to the server fails. It has two sheets:
 
 - **חשבון בנק** (Discount): `תאריך ערך`, `זכות` (income), `חובה` (expense), `תאור`, `אסמכתא`.
 - **כרטיסי אשראי** (Isracard, Max): `תאריך רכישה`, `שם בית עסק`, `סכום עסקה` (original currency), `סכום לחיוב`, `מספר שובר`, `פרוט` (installments, foreign currency, memo). Each card's rows sit under a bold row with the card number (`כרטיס 1234`); a purchase is positive and a refund negative.
