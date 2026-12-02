@@ -130,6 +130,22 @@ describe("write-only credentials", () => {
     expect((await req("/local/providers/max", { method: "PUT", body: { username: "u", password: "p" } })).status).toBe(409);
   });
 
+  it("exposes range defaults and rejects an invalid sync range with a Hebrew 400", async () => {
+    const state = (await (await req("/local/state")).json()) as {
+      range: { today: string; earliest: string; suggestedFrom: Record<string, string> };
+    };
+    expect(state.range.today).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(state.range.earliest < state.range.today).toBe(true);
+    expect(Object.keys(state.range.suggestedFrom).sort()).toEqual(["discount", "isracard", "max"]);
+    expect(state).not.toHaveProperty("settings");
+
+    const reversed = await req("/local/sync", { method: "POST", body: { from: state.range.today, to: state.range.earliest } });
+    expect(reversed.status).toBe(400);
+    expect(((await reversed.json()) as { error: string }).error).toBe("תאריך ההתחלה חייב להיות לפני תאריך הסיום או באותו יום.");
+    expect((await req("/local/sync", { method: "POST", body: { from: "yesterday" } })).status).toBe(400);
+    expect((await req("/local/settings", { method: "PUT", body: { lookbackDays: 30, overlapDays: 7 } })).status).toBe(404);
+  });
+
   it("returns a Hebrew error for a wrong vault passphrase", async () => {
     await req("/local/vault", { method: "POST", body: { passphrase: "correct horse" } });
     await req("/local/lock", { method: "POST" });

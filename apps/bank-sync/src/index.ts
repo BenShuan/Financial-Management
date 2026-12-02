@@ -4,7 +4,8 @@ import { join } from "node:path";
 import { serve } from "@hono/node-server";
 import { createApiClient } from "./api.js";
 import { ConfigStore } from "./config.js";
-import { CONFIG_FILE, VAULT_FILE, dataDir } from "./paths.js";
+import { createExportWriter } from "./export.js";
+import { CONFIG_FILE, VAULT_FILE, dataDir, exportDir } from "./paths.js";
 import { defaultScrape } from "./scrape.js";
 import { createLocalApp } from "./server.js";
 import { SyncRunner } from "./sync.js";
@@ -50,6 +51,7 @@ function main(): void {
     configStore,
     scrape: defaultScrape,
     apiFactory: (origin, token) => createApiClient(fetch, origin, token),
+    writeExport: createExportWriter(exportDir()),
   });
   const launchToken = randomBytes(24).toString("base64url");
   let port = Number(process.env.FM_SYNC_PORT ?? 5199);
@@ -62,6 +64,7 @@ function main(): void {
       // The per-launch token is shown once here so the user can reopen the page; nothing else is logged.
       console.log(`FM bank sync is running locally. Open: ${url}`);
       console.log(`נתוני הכספת וההגדרות נשמרים ב: ${dir}`);
+      console.log(`קובצי אקסל של כל סנכרון נשמרים ב: ${exportDir()}`);
       openBrowser(url);
     });
     server.on("error", (err: NodeJS.ErrnoException) => {

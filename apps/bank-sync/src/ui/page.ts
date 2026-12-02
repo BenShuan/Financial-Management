@@ -197,25 +197,6 @@ const SCRIPT = `
     return s;
   }
 
-  function settingsSection() {
-    var st = state.settings;
-    var s = el("section", null, [el("h2", { text: "הגדרות" })]);
-    s.appendChild(el("form", { onsubmit: action("settings", "PUT", "/local/settings", function () {
-      return { lookbackDays: Number(val("lookbackDays")), overlapDays: Number(val("overlapDays")) };
-    }) }, [
-      el("div", { class: "row" }, [
-        el("div", null, [el("label", { for: "lookbackDays", text: "ימים לסריקה בסנכרון ראשון" }),
-          el("input", { id: "lookbackDays", type: "number", min: 1, max: 365, value: st.lookbackDays })]),
-        el("div", null, [el("label", { for: "overlapDays", text: "ימי חפיפה בסנכרון הבא" }),
-          el("input", { id: "overlapDays", type: "number", min: 0, max: 60, value: st.overlapDays })]),
-      ]),
-      el("p", { class: "muted", text: "אם ייבאתם בעבר קובצי CSV, הגדירו את הסריקה הראשונה כך שתתחיל אחרי הייבוא האחרון כדי למנוע כפילויות." }),
-      el("button", { type: "submit", disabled: busy, text: "שמירת הגדרות" }),
-    ]));
-    var m = msg("settings"); if (m) s.appendChild(m);
-    return s;
-  }
-
   var SKIP_REASON = { pending: "ממתינה (טרם חויבה)", foreign: "מטבע חוץ", invalid: "סכום אפס או תאריך לא תקין" };
   function skippedList(rows) {
     var d = el("details", { class: "skipped" }, [el("summary", { text: "הצג " + rows.length + " תנועות שדולגו" })]);
@@ -262,10 +243,26 @@ const SCRIPT = `
         return el("label", { class: "pick" }, [box, " " + p.label]);
       })));
     }
+    // Range defaults: the earliest suggested start among the chosen providers, up to today.
+    var rg = state.range;
+    var suggested = chosen.map(function (id) { return rg.suggestedFrom[id]; }).sort()[0] || rg.today;
     var canSync = state.unlocked && state.session && chosen.length > 0 && !state.running;
-    s.appendChild(el("button", { class: "primary", type: "button", disabled: busy || !canSync,
-      onclick: action("sync", "POST", "/local/sync", function () { return { providers: chosen }; }),
-      text: busy ? "מעבד..." : chosen.length === saved.length ? "סנכרן עכשיו" : "סנכרן את הנבחרים" }));
+    s.appendChild(el("form", { onsubmit: action("sync", "POST", "/local/sync", function () {
+      return { providers: chosen, from: val("syncFrom"), to: val("syncTo") };
+    }) }, [
+      el("div", { class: "row" }, [
+        el("div", null, [el("label", { for: "syncFrom", text: "מתאריך" }),
+          el("input", { id: "syncFrom", type: "date", min: rg.earliest, max: rg.today, value: suggested, required: true })]),
+        el("div", null, [el("label", { for: "syncTo", text: "עד תאריך" }),
+          el("input", { id: "syncTo", type: "date", min: rg.earliest, max: rg.today, value: rg.today, required: true })]),
+      ]),
+      el("p", { class: "muted", text: "ברירת המחדל ממשיכה מהסנכרון האחרון (עם חפיפה של 14 יום) עד היום. ניתן לסנכרן עד שנה אחורה. סנכרון של טווח שאינו מגיע עד היום אינו משנה את נקודת ההמשך של הסנכרון הבא." }),
+      el("p", { class: "muted", text: "אם ייבאתם בעבר קובצי CSV, התחילו את הטווח אחרי הייבוא האחרון כדי למנוע כפילויות." }),
+      el("button", { class: "primary", type: "submit", disabled: busy || !canSync,
+        text: busy ? "מעבד..." : chosen.length === saved.length ? "סנכרן עכשיו" : "סנכרן את הנבחרים" }),
+      el("button", { type: "button", disabled: busy, text: "איפוס לטווח המוצע",
+        onclick: function () { document.getElementById("syncFrom").value = suggested; document.getElementById("syncTo").value = rg.today; } }),
+    ]));
     if (saved.length && !chosen.length) s.appendChild(el("p", { class: "muted", text: "יש לבחור לפחות ספק אחד." }));
     if (busy) s.appendChild(el("p", { class: "muted", text: "הפעולה מתבצעת. סנכרון יכול להימשך כמה דקות." }));
     var m = msg("sync"); if (m) s.appendChild(m);
@@ -273,10 +270,12 @@ const SCRIPT = `
     if (rep) {
       s.appendChild(el("p", { class: "muted", text: "סנכרון אחרון: " + new Date(rep.finishedAt).toLocaleString("he-IL") }));
       if (rep.error) s.appendChild(el("div", { class: "error", text: rep.error }));
+      if (rep.exportFile) s.appendChild(el("p", { class: "muted", text: "קובץ אקסל נשמר: " + rep.exportFile }));
+      if (rep.exportError) s.appendChild(el("div", { class: "error", text: rep.exportError }));
       rep.providers.forEach(function (p) {
         var block = el("div", { class: "provider" }, [el("strong", { text: p.label }),
           el("span", { class: "chip " + (p.ok ? "ok" : "bad"), text: p.ok ? "הצליח" : "נכשל" }),
-          el("div", { class: "muted", text: "מתאריך " + p.startDate + (p.cursorAdvanced ? "" : " · הסנכרון הבא יסרוק שוב את אותו טווח") })]);
+          el("div", { class: "muted", text: "מתאריך " + p.startDate + " עד " + p.endDate + (p.cursorAdvanced ? "" : " · נקודת ההמשך לא עודכנה; הסנכרון הבא יתחיל מאותה נקודה") })]);
         if (p.error) block.appendChild(el("div", { class: "error", text: p.error }));
         if (p.droppedInvalid) block.appendChild(el("div", { class: "muted", text: p.droppedInvalid + " תנועות ללא תאריך או סכום תקין לא נשלחו" }));
         if (p.failedAccounts && p.failedAccounts.length) block.appendChild(el("div", { class: "error", text: "הספק סירב להחזיר תנועות לחשבונות המסתיימים ב-" + p.failedAccounts.join(", ") + " (ייתכן שהם סגורים, חשבונות חיסכון או ללא הרשאה). שאר החשבונות סונכרנו." }));
@@ -300,7 +299,6 @@ const SCRIPT = `
     if (state.unlocked) {
       root.appendChild(serverSection());
       root.appendChild(providersSection());
-      root.appendChild(settingsSection());
       root.appendChild(syncSection());
     }
     root.querySelectorAll("input[id]").forEach(function (n) { if (n.id in drafts) n.value = drafts[n.id]; });

@@ -15,6 +15,8 @@ export type ScrapeFn = (
   provider: BankSyncProvider,
   credentials: Record<string, string>,
   startDate: Date,
+  /** Last day of the range (local midnight). Only Discount can stop there; callers filter the rest. */
+  endDate: Date,
 ) => Promise<ScrapeOutcome>;
 
 interface ScraperModule {
@@ -50,6 +52,7 @@ type ScraperCtor = new (options: Record<string, unknown>) => ScraperInstance & {
  */
 async function createTolerantDiscount(
   options: Record<string, unknown>,
+  endDate: Date,
   onResult: (r: DiscountFetchResult) => void,
 ): Promise<ScraperInstance> {
   const discountMod = (await import("israeli-bank-scrapers-core/lib/scrapers/discount.js")) as unknown as {
@@ -65,7 +68,7 @@ async function createTolerantDiscount(
 
   class TolerantDiscount extends Base {
     async fetchData(): Promise<unknown> {
-      const r = await fetchDiscountAccounts((url) => fetchGet!(this.page, url), this.options.startDate);
+      const r = await fetchDiscountAccounts((url) => fetchGet!(this.page, url), this.options.startDate, new Date(), endDate);
       onResult(r);
       return r.success
         ? { success: true, accounts: r.accounts }
@@ -119,7 +122,7 @@ async function traceNavigation(provider: BankSyncProvider, page: DebugPage): Pro
  * Real scraper. Never sets DEBUG, verbose or failure screenshots (they can capture credentials
  * or balances). The raw library error message is dropped; only `errorType` is kept.
  */
-export const defaultScrape: ScrapeFn = async (provider, credentials, startDate) => {
+export const defaultScrape: ScrapeFn = async (provider, credentials, startDate, endDate) => {
   const executablePath = findBrowser();
   if (!executablePath) return { success: false, errorType: "LOCAL_NO_BROWSER" };
   try {
@@ -136,7 +139,7 @@ export const defaultScrape: ScrapeFn = async (provider, credentials, startDate) 
     let discount: DiscountFetchResult | null = null;
     const scraper =
       provider === "discount"
-        ? await createTolerantDiscount(options, (r) => {
+        ? await createTolerantDiscount(options, endDate, (r) => {
             discount = r;
           })
         : (await loadScraperModule()).createScraper(options);
