@@ -3,9 +3,10 @@ import { Hono, type Context } from "hono";
 import { z } from "zod";
 import { BANK_SYNC_PROVIDERS, bankSyncProviderSchema, type BankSyncProvider } from "@financial-management/shared";
 import { createApiClient, login, normalizeOrigin, type FetchFn } from "./api.js";
-import type { ConfigStore } from "./config.js";
+import { computeStartDate, type ConfigStore } from "./config.js";
 import { ApiError, LocalError, MSG, toUserMessage } from "./errors.js";
 import { PROVIDERS } from "./providers.js";
+import { earliestFrom, resolveRange, toYmd } from "./range.js";
 import type { SyncRunner } from "./sync.js";
 import { renderPage } from "./ui/page.js";
 import { VaultError, type Vault } from "./vault.js";
@@ -48,10 +49,10 @@ const vaultBody = z.object({ passphrase: z.string().min(1).max(200) }).strict();
 const loginBody = z
   .object({ apiOrigin: z.string().min(1).max(300), email: z.string().email().max(200), password: z.string().min(1).max(200) })
   .strict();
-const settingsBody = z
-  .object({ lookbackDays: z.number().int().min(1).max(365), overlapDays: z.number().int().min(0).max(60) })
+const ymdString = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const syncBody = z
+  .object({ providers: z.array(bankSyncProviderSchema).optional(), from: ymdString.optional(), to: ymdString.optional() })
   .strict();
-const syncBody = z.object({ providers: z.array(bankSyncProviderSchema).optional() }).strict();
 
 function credentialsSchema(provider: BankSyncProvider) {
   const shape = Object.fromEntries(PROVIDERS[provider].fields.map((f) => [f.key, z.string().trim().min(1).max(200)]));
@@ -104,6 +105,7 @@ export function createLocalApp(deps: LocalAppDeps): Hono {
 
   app.get("/local/state", async (c) => {
     const config = await configStore.load();
+    const now = new Date();
     const data = vault.unlocked ? vault.get() : null;
     const s = data?.session;
     return c.json({
@@ -121,7 +123,12 @@ export function createLocalApp(deps: LocalAppDeps): Hono {
         fields: PROVIDERS[p].fields,
         saved: !!data?.providers[p],
       })),
-      settings: { lookbackDays: config.lookbackDays, overlapDays: config.overlapDays },
+      // Date-range defaults for the page: per-provider suggested start, today, and the earliest allowed day.
+      range: {
+        today: toYmd(now),
+        earliest: toYmd(earliestFrom(now)),
+        suggestedFrom: Object.fromEntries(BANK_SYNC_PROVIDERS.map((p) => [p, toYmd(computeStartDate(config, p, now))])),
+      },
       lastSuccessfulSyncAt: config.lastSuccessfulSyncAt,
       running: runner.isRunning,
       lastReport: runner.lastReport,
@@ -207,18 +214,12 @@ export function createLocalApp(deps: LocalAppDeps): Hono {
     return c.json({ saved: false });
   });
 
-  app.put("/local/settings", async (c) => {
-    const body = settingsBody.safeParse(await readJson(c));
-    if (!body.success) return c.json({ error: MSG.invalidInput }, 400);
-    const config = await configStore.load();
-    await configStore.save({ ...config, ...body.data });
-    return c.json(body.data);
-  });
-
   app.post("/local/sync", async (c) => {
     const body = syncBody.safeParse((await readJson(c)) ?? {});
     if (!body.success) return c.json({ error: MSG.invalidInput }, 400);
-    const report = await runner.run(body.data.providers);
+    const range = resolveRange({ from: body.data.from, to: body.data.to }, new Date());
+    if (!range.ok) return c.json({ error: range.error }, 400);
+    const report = await runner.run(body.data.providers, range.range);
     return c.json(report);
   });
 

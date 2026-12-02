@@ -83,6 +83,7 @@ export async function fetchDiscountAccounts(
   fetchJson: FetchJson,
   startDate: Date,
   now: Date = new Date(),
+  endDate: Date = now,
 ): Promise<DiscountFetchResult> {
   const messages: string[] = [];
   const info = (await fetchJson(`${API}/userAccountsData`)) as RawAccountsResponse | null;
@@ -94,7 +95,7 @@ export async function fetchDiscountAccounts(
   }
 
   const from = discountFromDate(startDate, now);
-  const to = ymd(now);
+  const to = ymd(endDate < now ? endDate : now);
   const accounts: ScraperAccount[] = [];
   const failedAccounts: string[] = [];
   for (const id of ids) {

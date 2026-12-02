@@ -35,7 +35,16 @@ The app prints a URL like `http://127.0.0.1:5199/?t=...` and opens it in your br
 
 Discount: if the bank refuses one account (e.g. closed, savings or no permission), the other accounts are still synced and the report lists the refused account's last 4 digits. (The scraper library alone would fail the whole bank, and it still calls Discount's retired `lastTransactions/<id>/Date` endpoint, which always answers "אין אפשרות לבצע את הפעולה". `src/discount.ts` replaces only its per-account fetch with the current `lastTransactions/transactions/<id>/ByDate` endpoint, following upstream PR #1194; the login is the library's. Drop it once the library ships that fix.)
 
-The first sync looks back 90 days (setting "ימים לסריקה בסנכרון ראשון"); later syncs start 14 days before the last successful one. Re-syncing never creates duplicates. If you imported CSV files earlier, set the first lookback so it starts after your last CSV import: bank sync does not dedupe against CSV rows.
+## Excel export
+
+Every sync also saves the scraped transactions to an Excel file (`bank-sync-YYYY-MM-DD_HHmm.xlsx`) in `Documentsm-bank-sync-exports` (override with `FM_BANK_SYNC_EXPORT_DIR`). The page shows the file path after the sync. The file is written even if the upload to the server fails. It has two sheets:
+
+- **חשבון בנק** (Discount): `תאריך ערך`, `זכות` (income), `חובה` (expense), `תאור`, `אסמכתא`.
+- **כרטיסי אשראי** (Isracard, Max): `תאריך רכישה`, `שם בית עסק`, `סכום עסקה` (original currency), `סכום לחיוב`, `מספר שובר`, `פרוט` (installments, foreign currency, memo). Each card's rows sit under a bold row with the card number (`כרטיס 1234`); a purchase is positive and a refund negative.
+
+Pending transactions are left out. A CSV file can hold only one table, so the export is `.xlsx`. The file is not encrypted: it holds your transactions and card numbers as the provider returns them (usually the last 4 digits; no bank account numbers), so keep that folder private.
+
+Each sync scans a date range picked on the page ("מתאריך" / "עד תאריך"). It is prefilled with the suggested range: 90 days back on a provider's first sync, later 14 days before its last successful sync, up to today ("איפוס לטווח המוצע" restores it). The range can reach back at most one year (what the providers serve) and cannot end in the future. The scraper library always fetches up to today, so rows after the end date are dropped before the upload and the Excel export (Discount's own request already stops at the end date). A sync moves the per-provider resume point only when its range starts on or before the suggested start and ends today; a range in the past leaves it where it was. Re-syncing never creates duplicates. If you imported CSV files earlier, start the range after your last CSV import: bank sync does not dedupe against CSV rows.
 
 ## Data and environment
 
@@ -45,7 +54,7 @@ Local data (encrypted `vault.enc.json`, non-secret `config.json`) lives in:
 - macOS: `~/Library/Application Support/fm-bank-sync`
 - Linux: `~/.config/fm-bank-sync`
 
-Optional env vars: `FM_SYNC_PORT` (default 5199; a free port is used if busy), `FM_BROWSER_PATH`, `FM_SHOW_BROWSER=1` (show the browser window, e.g. to debug a provider), `FM_SCRAPER_DEBUG=1` (print the scraper's error type and message to this terminal when a provider fails), `FM_BANK_SYNC_DIR` (data dir override), `FM_API_ORIGIN` (default API URL on the page).
+Optional env vars: `FM_SYNC_PORT` (default 5199; a free port is used if busy), `FM_BROWSER_PATH`, `FM_SHOW_BROWSER=1` (show the browser window, e.g. to debug a provider), `FM_SCRAPER_DEBUG=1` (print the scraper's error type and message to this terminal when a provider fails), `FM_BANK_SYNC_DIR` (data dir override), `FM_BANK_SYNC_EXPORT_DIR` (Excel export folder), `FM_API_ORIGIN` (default API URL on the page).
 
 ## Security model
 
