@@ -2,14 +2,13 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { z } from "zod";
 import type { BankSyncProvider } from "@financial-management/shared";
+import { addLocalDays, earliestFrom } from "./range.js";
 
 /** Non-secret local settings (config.json in the data dir). Never holds credentials or tokens. */
 const isoOptional = z.string().datetime({ offset: true }).optional();
 
 export const configSchema = z.object({
   apiOrigin: z.string().default(""),
-  lookbackDays: z.number().int().min(1).max(365).default(90),
-  overlapDays: z.number().int().min(0).max(60).default(14),
   /** Per-provider cursor; advances only after a fully successful provider sync. */
   lastSuccessfulSyncAt: z
     .object({ discount: isoOptional, isracard: isoOptional, max: isoOptional })
@@ -39,11 +38,19 @@ export class ConfigStore {
   }
 }
 
-const DAY_MS = 24 * 60 * 60 * 1000;
+/** Default range start on a provider's first sync. */
+export const FIRST_SYNC_DAYS = 90;
+/** Later syncs re-scan this many days before the last success (dedupe makes overlap safe). */
+export const OVERLAP_DAYS = 14;
 
-/** First run: now - lookbackDays. Later: last success - overlapDays (dedupe makes overlap safe). */
+/**
+ * Suggested first day for a provider (local midnight), used when the page sends no start date
+ * and to prefill it: first run = today - 90 days, later = last success - 14 days. Never earlier
+ * than the one-year limit the providers serve.
+ */
 export function computeStartDate(config: Config, provider: BankSyncProvider, now: Date): Date {
   const last = config.lastSuccessfulSyncAt[provider];
-  if (last) return new Date(new Date(last).getTime() - config.overlapDays * DAY_MS);
-  return new Date(now.getTime() - config.lookbackDays * DAY_MS);
+  const start = last ? addLocalDays(new Date(last), -OVERLAP_DAYS) : addLocalDays(now, -FIRST_SYNC_DAYS);
+  const floor = earliestFrom(now);
+  return start < floor ? floor : start;
 }

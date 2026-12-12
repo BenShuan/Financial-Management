@@ -4,6 +4,7 @@ import {
   type BankSyncUpload,
   type ScrapedTransaction,
 } from "@financial-management/shared";
+import { toYmd } from "./range.js";
 
 /**
  * Near-raw conversion of scraper output into the shared upload contract. No money logic here:
@@ -106,7 +107,8 @@ export function toUpload(
   const body: BankSyncUpload = {
     provider,
     scrapedAt: scrapedAt.toISOString(),
-    startDate: startDate.toISOString().slice(0, 10),
+    // The local calendar day the range starts on (a local midnight is the previous day in UTC).
+    startDate: toYmd(startDate),
     accounts: accounts.map((a) => ({
       accountNumber: String(a.accountNumber).trim(),
       txns: (a.txns ?? []).flatMap((t) => {

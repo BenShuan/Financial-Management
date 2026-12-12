@@ -12,5 +12,13 @@ export function dataDir(env: NodeJS.ProcessEnv = process.env, platform: NodeJS.P
   return join(env.XDG_CONFIG_HOME ?? join(homedir(), ".config"), "fm-bank-sync");
 }
 
+/**
+ * Folder for the Excel export of each sync: Documents/fm-bank-sync-exports, so it is easy to find.
+ * Override with FM_BANK_SYNC_EXPORT_DIR.
+ */
+export function exportDir(env: NodeJS.ProcessEnv = process.env): string {
+  return env.FM_BANK_SYNC_EXPORT_DIR || join(homedir(), "Documents", "fm-bank-sync-exports");
+}
+
 export const VAULT_FILE = "vault.enc.json";
 export const CONFIG_FILE = "config.json";

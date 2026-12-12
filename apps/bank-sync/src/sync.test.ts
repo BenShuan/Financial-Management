@@ -12,6 +12,8 @@ import {
 import type { ApiClient } from "./api.js";
 import { ConfigStore, computeStartDate, configSchema } from "./config.js";
 import { ApiError, MSG } from "./errors.js";
+import { parseYmd, toYmd } from "./range.js";
+import type { ExportRows, WriteExportFn } from "./export.js";
 import type { ScrapeFn, ScrapeOutcome } from "./scrape.js";
 import { SyncRunner, UNMAPPED_HINT, shouldAdvanceCursor } from "./sync.js";
 import { Vault } from "./vault.js";
@@ -87,8 +89,8 @@ async function setup(providers: Record<string, Record<string, string>> = { disco
   });
 }
 
-function runner(scrape: ScrapeFn, api: ApiClient) {
-  return new SyncRunner({ vault, configStore, scrape, apiFactory: () => api, now: () => NOW });
+function runner(scrape: ScrapeFn, api: ApiClient, writeExport?: WriteExportFn) {
+  return new SyncRunner({ vault, configStore, scrape, apiFactory: () => api, writeExport, now: () => NOW });
 }
 
 beforeEach(async () => {
@@ -102,11 +104,22 @@ afterEach(async () => {
 });
 
 describe("computeStartDate", () => {
-  it("uses lookback on first run and overlap afterwards", () => {
+  it("uses 90 days on first run and a 14-day overlap afterwards, at local midnight", () => {
     const cfg = configSchema.parse({});
-    expect(computeStartDate(cfg, "discount", NOW).toISOString()).toBe("2024-03-03T10:00:00.000Z");
-    cfg.lastSuccessfulSyncAt.discount = "2024-05-20T00:00:00.000Z";
-    expect(computeStartDate(cfg, "discount", NOW).toISOString()).toBe("2024-05-06T00:00:00.000Z");
+    expect(toYmd(computeStartDate(cfg, "discount", NOW))).toBe("2024-03-03");
+    cfg.lastSuccessfulSyncAt.discount = "2024-05-20T12:00:00.000Z";
+    const start = computeStartDate(cfg, "discount", NOW);
+    expect(toYmd(start)).toBe("2024-05-06");
+    expect(start.getHours()).toBe(0);
+  });
+
+  it("never suggests a start older than one year", () => {
+    const cfg = configSchema.parse({ lastSuccessfulSyncAt: { discount: "2021-01-01T12:00:00.000Z" } });
+    expect(toYmd(computeStartDate(cfg, "discount", NOW))).toBe("2023-06-01");
+  });
+
+  it("ignores the old lookbackDays/overlapDays keys in an existing config file", () => {
+    expect(configSchema.parse({ lookbackDays: 30, overlapDays: 7 })).not.toHaveProperty("lookbackDays");
   });
 });
 
@@ -127,7 +140,8 @@ describe("SyncRunner", () => {
 
     expect(report.error).toBeNull();
     expect(scrape).toHaveBeenCalledTimes(1);
-    expect(scrape.mock.calls[0]?.[2].toISOString()).toBe("2024-03-03T10:00:00.000Z");
+    expect(toYmd(scrape.mock.calls[0]![2])).toBe("2024-03-03");
+    expect(toYmd(scrape.mock.calls[0]![3])).toBe("2024-06-01");
     expect(uploads).toHaveLength(1);
     expect(() => bankSyncUploadSchema.parse(uploads[0])).not.toThrow();
     expect(uploads[0]?.accounts[0]?.txns.map((t) => t.chargedAmount)).toEqual(["-45.90", "120.00"]);
@@ -160,10 +174,57 @@ describe("SyncRunner", () => {
 
   it("starts from the overlap after a previous success", async () => {
     await setup();
-    await configStore.save(configSchema.parse({ lastSuccessfulSyncAt: { discount: "2024-05-20T00:00:00.000Z" } }));
+    await configStore.save(configSchema.parse({ lastSuccessfulSyncAt: { discount: "2024-05-20T12:00:00.000Z" } }));
     const scrape = vi.fn<ScrapeFn>(async () => okScrape());
     await runner(scrape, fakeApi("admin").api).run();
-    expect(scrape.mock.calls[0]?.[2].toISOString()).toBe("2024-05-06T00:00:00.000Z");
+    expect(toYmd(scrape.mock.calls[0]![2])).toBe("2024-05-06");
+  });
+
+  it("scans a past range, drops rows after its last day and keeps the cursor", async () => {
+    await setup();
+    const scrape = vi.fn<ScrapeFn>(async () => okScrape());
+    const { api, uploads } = fakeApi("admin");
+    const range = { from: parseYmd("2024-04-01")!, to: parseYmd("2024-05-01")! };
+    // Rows dated local midnight of 2024-05-01 / 2024-05-02 (the scraper's convention).
+    const rows: ScrapeOutcome = {
+      success: true,
+      accounts: [
+        {
+          accountNumber: "123456789",
+          txns: [
+            { date: parseYmd("2024-05-01")!.toISOString(), chargedAmount: -10, description: "in" },
+            { date: parseYmd("2024-05-02")!.toISOString(), chargedAmount: -20, description: "out" },
+          ],
+        },
+      ],
+    };
+    scrape.mockResolvedValue(rows);
+    const report = await runner(scrape, api).run(undefined, range);
+    expect(scrape.mock.calls[0]![2]).toEqual(range.from);
+    expect(scrape.mock.calls[0]![3]).toEqual(range.to);
+    expect(uploads[0]?.startDate).toBe("2024-04-01");
+    expect(uploads[0]?.accounts[0]?.txns.map((t) => t.description)).toEqual(["in"]);
+    expect(report.providers[0]).toMatchObject({ ok: true, startDate: "2024-04-01", endDate: "2024-05-01", cursorAdvanced: false });
+    expect((await configStore.load()).lastSuccessfulSyncAt.discount).toBeUndefined();
+  });
+
+  it("keeps the cursor when the range starts after the suggested start (it would leave a gap)", async () => {
+    await setup();
+    const report = await runner(async () => okScrape(), fakeApi("admin").api).run(undefined, {
+      from: parseYmd("2024-05-15")!,
+      to: parseYmd("2024-06-01")!,
+    });
+    expect(report.providers[0]).toMatchObject({ ok: true, cursorAdvanced: false });
+  });
+
+  it("advances the cursor when the range starts earlier and ends today", async () => {
+    await setup();
+    const report = await runner(async () => okScrape(), fakeApi("admin").api).run(undefined, {
+      from: parseYmd("2024-01-01")!,
+      to: parseYmd("2024-06-01")!,
+    });
+    expect(report.providers[0]).toMatchObject({ ok: true, startDate: "2024-01-01", cursorAdvanced: true });
+    expect((await configStore.load()).lastSuccessfulSyncAt.discount).toBe(NOW.toISOString());
   });
 
   it("maps INVALID_PASSWORD to Hebrew, does not retry, and continues with other providers", async () => {
@@ -241,6 +302,45 @@ describe("SyncRunner", () => {
     expect(report.providers[0]?.failedAccounts).toEqual(["4321"]);
     expect(report.providers[0]?.ok).toBe(true);
     expect(report.providers[0]?.cursorAdvanced).toBe(true);
+  });
+
+  it("exports bank rows and card rows to separate sheets, even when an upload fails", async () => {
+    await setup({ discount: CREDS, max: MAX_CREDS });
+    const { api } = fakeApi("admin", async (b) => {
+      if (b.provider === "max") throw new ApiError(500, "server");
+      return { accounts: b.accounts.map((a) => result(a.accountNumber)) };
+    });
+    let written: ExportRows | null = null;
+    const writeExport = vi.fn<WriteExportFn>(async (rows) => {
+      written = rows;
+      return "/exports/bank-sync.xlsx";
+    });
+    const report = await runner(async (p) => okScrape(p === "max" ? "5555" : "123456789"), api, writeExport).run();
+    expect(report.exportFile).toBe("/exports/bank-sync.xlsx");
+    expect(report.exportError).toBeNull();
+    // The pending row is left out of both sheets.
+    expect(written!.bank).toEqual([{ valueDate: "2024-05-02", credit: null, debit: "45.90", description: "קפה", reference: "7" }]);
+    expect(written!.card).toEqual([
+      { card: "5555", purchaseDate: "2024-05-02", merchant: "קפה", originalAmount: null, chargedAmount: "45.90", voucher: "7", details: "" },
+    ]);
+  });
+
+  it("reports a failed export without failing the sync", async () => {
+    await setup();
+    const report = await runner(async () => okScrape(), fakeApi("admin").api, async () => {
+      throw new Error("EBUSY");
+    }).run();
+    expect(report.exportFile).toBeNull();
+    expect(report.exportError).toBe(MSG.exportFailed);
+    expect(report.providers[0]?.cursorAdvanced).toBe(true);
+  });
+
+  it("writes no export when nothing was scraped", async () => {
+    await setup();
+    const writeExport = vi.fn<WriteExportFn>(async () => "x");
+    const report = await runner(async () => ({ success: false, errorType: "INVALID_PASSWORD" }), fakeApi("admin").api, writeExport).run();
+    expect(writeExport).not.toHaveBeenCalled();
+    expect(report.exportFile).toBeNull();
   });
 
   it("allows only one sync at a time", async () => {
